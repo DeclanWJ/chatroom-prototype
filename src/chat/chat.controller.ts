@@ -1,4 +1,6 @@
 import { Body, Controller, Get, HttpCode, Post } from '@nestjs/common';
+import { CurrentUser } from '@nestjs/authentication';
+import type { AuthenticatedUser } from '../auth/auth.types.js';
 import { ChatGateway } from './chat.gateway.js';
 import {
   createMessageSchema,
@@ -23,8 +25,9 @@ export class ChatController {
   @HttpCode(201)
   create(
     @Body({ schema: createMessageSchema }) body: CreateMessage,
+    @CurrentUser() user: AuthenticatedUser,
   ): Promise<ChatMessage> {
-    return this.chat.post(body).then(({ message, created }) => {
+    return this.chat.post(body, user).then(({ message, created }) => {
       if (created) {
         this.gateway.broadcast(message);
       }

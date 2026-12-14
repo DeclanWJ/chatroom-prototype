@@ -7,6 +7,23 @@ export type ChatMessage = {
   sentAt: string;
 };
 
+export type AuthUser = {
+  id: string;
+  username: string;
+};
+
+export type AuthResponse = {
+  user: AuthUser;
+  accessToken: string;
+  expiresIn: number;
+};
+
+export type StoredAuthSession = {
+  user: AuthUser;
+  accessToken: string;
+  expiresAt: number;
+};
+
 const configured = process.env.EXPO_PUBLIC_API_URL;
 
 export const apiUrl =

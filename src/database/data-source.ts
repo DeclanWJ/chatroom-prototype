@@ -1,6 +1,7 @@
 import 'dotenv/config';
 import { DataSource } from 'typeorm';
 import { InitialChatSchema1770000000000 } from './migrations/1770000000000-InitialChatSchema.js';
+import { AddUserTokenVersion1790000000000 } from './migrations/1790000000000-AddUserTokenVersion.js';
 import {
   ChatMessageEntity,
   RoomEntity,
@@ -18,6 +19,9 @@ export default new DataSource({
   type: 'postgres',
   url: databaseUrl,
   entities: [UserEntity, RoomEntity, RoomMembershipEntity, ChatMessageEntity],
-  migrations: [InitialChatSchema1770000000000],
+  migrations: [
+    InitialChatSchema1770000000000,
+    AddUserTokenVersion1790000000000,
+  ],
   synchronize: false,
 });

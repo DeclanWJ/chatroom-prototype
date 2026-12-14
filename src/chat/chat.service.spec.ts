@@ -1,6 +1,8 @@
 import { ChatService } from './chat.service.js';
 
 describe('ChatService', () => {
+  const user = { id: 'user-id', username: 'ada' };
+
   function createChat() {
     const stored: Array<Record<string, unknown>> = [];
     let values: Record<string, unknown> = {};
@@ -48,13 +50,12 @@ describe('ChatService', () => {
   it('returns the original persisted message when a create is retried', async () => {
     const { chat, queryBuilder } = createChat();
     const input = {
-      author: 'ada',
       text: 'hello',
       idempotencyKey: '019b76ca-7b35-7e7b-8c11-000000000001',
     };
 
-    const first = await chat.post(input);
-    const retry = await chat.post(input);
+    const first = await chat.post(input, user);
+    const retry = await chat.post(input, user);
 
     expect(first.created).toBe(true);
     expect(retry.created).toBe(false);
@@ -66,10 +67,10 @@ describe('ChatService', () => {
     const { chat } = createChat();
     const idempotencyKey = '019b76ca-7b35-7e7b-8c11-000000000002';
 
-    await chat.post({ author: 'ada', text: 'hello', idempotencyKey });
+    await chat.post({ text: 'hello', idempotencyKey }, user);
 
     await expect(
-      chat.post({ author: 'ada', text: 'changed', idempotencyKey }),
+      chat.post({ text: 'changed', idempotencyKey }, user),
     ).rejects.toThrow('already used for a different message');
   });
 });

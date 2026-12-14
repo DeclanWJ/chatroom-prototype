@@ -7,6 +7,7 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { DEFAULT_ROOM_ID } from './chat.constants.js';
 import { ChatMessageEntity } from '../database/entities/chat-message.entity.js';
+import type { AuthenticatedUser } from '../auth/auth.types.js';
 import type { ChatMessage, CreateMessage } from './chat.schema.js';
 
 const HISTORY_LIMIT = 200;
@@ -29,6 +30,7 @@ export class ChatService {
 
   async post(
     input: CreateMessage,
+    user: AuthenticatedUser,
   ): Promise<{ message: ChatMessage; created: boolean }> {
     const result = await this.messages
       .createQueryBuilder()
@@ -36,9 +38,9 @@ export class ChatService {
       .into(ChatMessageEntity)
       .values({
         roomId: DEFAULT_ROOM_ID,
-        senderUserId: null,
+        senderUserId: user.id,
         clientMessageId: input.idempotencyKey,
-        author: input.author,
+        author: user.username,
         text: input.text,
       })
       .orIgnore()
@@ -55,7 +57,7 @@ export class ChatService {
       );
     }
 
-    if (stored.author !== input.author || stored.text !== input.text) {
+    if (stored.senderUserId !== user.id || stored.text !== input.text) {
       throw new ConflictException(
         'The idempotency key was already used for a different message',
       );
