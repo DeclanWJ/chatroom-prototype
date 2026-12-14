@@ -31,6 +31,18 @@ In this project, `src/main.ts` creates the app and listens on `PORT` (3000 by de
 
 When a task says how to test, follow it. When it says nothing, cover the behaviour you change with focused tests rather than adding broad e2e suites.
 
+## Chatroom product direction
+
+- Keep the prototype deliberately simple and mobile-first. Prefer a single NestJS API instance and PostgreSQL; add distributed infrastructure such as Redis only if the deployment grows to multiple API instances.
+- Use PostgreSQL with TypeORM and versioned migrations for persistent data. Keep schema synchronization disabled; do not use `synchronize: true`.
+- Organize backend code by feature (users/auth, rooms/memberships, messages) with shared database/configuration infrastructure. Use REST for account/room management and history, and Socket.IO for live room updates.
+- The planned domain includes users with username/password accounts, rooms, room memberships with roles, and messages. A room/user membership must have a unique `(room_id, user_id)` constraint.
+- Authenticate REST and Socket.IO with JWTs. Verify room membership before allowing a socket to join a room, persist messages before broadcasting, and never trust a client-provided author as the authenticated identity.
+- If refresh tokens are added, rotate them, support revocation/expiry, and store only a server-side hash. On mobile, use secure platform storage for tokens; choose a separate suitable approach for web.
+- Message creation must be idempotent: clients generate one UUID idempotency key per logical message and reuse it for every retry. Enforce a database unique constraint scoped to the room (currently `(room_id, client_message_id)`). Repeating a key with the same payload returns the original message; reusing it for different content is a conflict. Keep membership uniqueness separate from message idempotency.
+- Paginate message history with opaque cursor pagination, ordered consistently by `(created_at, id)` so timestamps that tie do not skip or duplicate messages. Fetch older history incrementally rather than loading an unbounded room history.
+- Add features in small steps: database/migrations and durable messages, account authentication, room membership/authorization, then mobile navigation/screens and room-specific realtime behavior. Preserve focused tests for each behavior.
+
 ## Production data: NestJS Observe
 
 This app's production telemetry - traces, errors, logs and metrics - goes to [NestJS Observe](https://observe.nestjs.com). Until `ObserveModule` is registered in `src/app.module.ts`, nothing is sent: `npx @nestjs/observe link` sets it up in one step - it installs `@nestjs/observe`, wires it into the app, and writes the key pair (`OBSERVE_APP_KEY`, `OBSERVE_APP_SECRET`) to `.env`.

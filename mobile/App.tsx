@@ -1,4 +1,5 @@
 import { StatusBar } from 'expo-status-bar';
+import * as Crypto from 'expo-crypto';
 import { useEffect, useState } from 'react';
 import {
   FlatList,
@@ -17,9 +18,16 @@ export default function App() {
   const [author, setAuthor] = useState('guest');
   const [draft, setDraft] = useState('');
   const [messages, setMessages] = useState<ChatMessage[]>([]);
-  const [apiStatus, setApiStatus] = useState<'checking' | 'up' | 'down'>('checking');
+  const [apiStatus, setApiStatus] = useState<'checking' | 'up' | 'down'>(
+    'checking',
+  );
   const [live, setLive] = useState(false);
   const [socket, setSocket] = useState<Socket | null>(null);
+  const [pendingMessageKey, setPendingMessageKey] = useState<string | null>(
+    null,
+  );
+  const [sending, setSending] = useState(false);
+  const [sendError, setSendError] = useState<string | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -47,7 +55,9 @@ export default function App() {
     client.on('history', (history: ChatMessage[]) => setMessages(history));
     client.on('message', (message: ChatMessage) => {
       setMessages((current) =>
-        current.some((item) => item.id === message.id) ? current : [...current, message],
+        current.some((item) => item.id === message.id)
+          ? current
+          : [...current, message],
       );
     });
     setSocket(client);
@@ -62,11 +72,29 @@ export default function App() {
   function send() {
     const name = author.trim();
     const text = draft.trim();
-    if (!socket?.connected || !name || !text) {
+    if (!socket?.connected || !name || !text || sending) {
       return;
     }
-    socket.emit('message', { author: name, text });
-    setDraft('');
+    const idempotencyKey = pendingMessageKey ?? Crypto.randomUUID();
+    setPendingMessageKey(idempotencyKey);
+    setSending(true);
+    setSendError(null);
+    socket
+      .timeout(5000)
+      .emit(
+        'message',
+        { author: name, text, idempotencyKey },
+        (error: Error | null, message?: ChatMessage) => {
+          setSending(false);
+          if (error || !message) {
+            setSendError('Message not confirmed. Retry to safely send it.');
+            return;
+          }
+          setDraft((current) => (current.trim() === text ? '' : current));
+          setPendingMessageKey(null);
+          setSendError(null);
+        },
+      );
   }
 
   const status =
@@ -117,19 +145,29 @@ export default function App() {
         <TextInput
           style={styles.draft}
           value={draft}
-          onChangeText={setDraft}
+          onChangeText={(text) => {
+            setDraft(text);
+            setPendingMessageKey(null);
+            setSendError(null);
+          }}
           placeholder="Message"
           onSubmitEditing={send}
           returnKeyType="send"
+          editable={!sending}
         />
         <Pressable
-          style={[styles.send, (!live || draft.trim().length === 0) && styles.sendDisabled]}
+          style={[
+            styles.send,
+            (!live || draft.trim().length === 0 || sending) &&
+              styles.sendDisabled,
+          ]}
           onPress={send}
-          disabled={!live || draft.trim().length === 0}
+          disabled={!live || draft.trim().length === 0 || sending}
         >
-          <Text style={styles.sendLabel}>Send</Text>
+          <Text style={styles.sendLabel}>{sending ? 'Sending' : 'Send'}</Text>
         </Pressable>
       </View>
+      {sendError ? <Text style={styles.sendError}>{sendError}</Text> : null}
     </KeyboardAvoidingView>
   );
 }
@@ -221,5 +259,10 @@ const styles = StyleSheet.create({
   sendLabel: {
     color: '#fff',
     fontWeight: '700',
+  },
+  sendError: {
+    paddingHorizontal: 12,
+    paddingBottom: 8,
+    color: '#a33b2f',
   },
 });

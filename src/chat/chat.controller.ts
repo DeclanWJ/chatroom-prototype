@@ -15,7 +15,7 @@ export class ChatController {
   ) {}
 
   @Get('messages')
-  list(): ChatMessage[] {
+  list(): Promise<ChatMessage[]> {
     return this.chat.recent();
   }
 
@@ -23,9 +23,12 @@ export class ChatController {
   @HttpCode(201)
   create(
     @Body({ schema: createMessageSchema }) body: CreateMessage,
-  ): ChatMessage {
-    const message = this.chat.post(body);
-    this.gateway.broadcast(message);
-    return message;
+  ): Promise<ChatMessage> {
+    return this.chat.post(body).then(({ message, created }) => {
+      if (created) {
+        this.gateway.broadcast(message);
+      }
+      return message;
+    });
   }
 }

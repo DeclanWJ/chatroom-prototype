@@ -3,22 +3,69 @@ import { ChatGateway } from './chat.gateway.js';
 import { ChatService } from './chat.service.js';
 
 describe('ChatGateway', () => {
-  it('stores a message and broadcasts it', () => {
-    const gateway = new ChatGateway(new ChatService());
+  it('broadcasts a newly stored message', async () => {
+    const message = {
+      id: 'message-id',
+      author: 'ada',
+      text: 'hello',
+      sentAt: new Date().toISOString(),
+    };
+    const chat = {
+      post: vi.fn(async () => ({ message, created: true })),
+    };
+    const gateway = new ChatGateway(chat as never);
     const emit = vi.fn();
     gateway.server = { emit } as never;
 
-    const message = gateway.handleMessage({ author: 'ada', text: 'hello' });
+    const created = await gateway.handleMessage({
+      author: 'ada',
+      text: 'hello',
+      idempotencyKey: '019b76ca-7b35-7e7b-8c11-000000000003',
+    });
 
-    expect(message).toMatchObject({ author: 'ada', text: 'hello' });
-    expect(emit).toHaveBeenCalledWith('message', message);
+    expect(created).toEqual(message);
+    expect(emit).toHaveBeenCalledWith('message', created);
   });
 
-  it('rejects a message without text', () => {
-    const gateway = new ChatGateway(new ChatService());
+  it('does not rebroadcast an idempotent retry', async () => {
+    const message = {
+      id: 'message-id',
+      author: 'ada',
+      text: 'hello',
+      sentAt: new Date().toISOString(),
+    };
+    const gateway = new ChatGateway({
+      post: vi.fn(async () => ({ message, created: false })),
+    } as never);
+    const emit = vi.fn();
+    gateway.server = { emit } as never;
 
-    expect(() => gateway.handleMessage({ author: 'ada', text: '  ' })).toThrow(
-      WsException,
-    );
+    await gateway.handleMessage({
+      author: 'ada',
+      text: 'hello',
+      idempotencyKey: '019b76ca-7b35-7e7b-8c11-000000000004',
+    });
+
+    expect(emit).not.toHaveBeenCalled();
+  });
+
+  it('rejects a message without text', async () => {
+    const gateway = new ChatGateway(new ChatService({} as never));
+
+    await expect(
+      gateway.handleMessage({
+        author: 'ada',
+        text: '  ',
+        idempotencyKey: '019b76ca-7b35-7e7b-8c11-000000000005',
+      }),
+    ).rejects.toThrow(WsException);
+  });
+
+  it('requires an idempotency key', async () => {
+    const gateway = new ChatGateway(new ChatService({} as never));
+
+    await expect(
+      gateway.handleMessage({ author: 'ada', text: 'hello' }),
+    ).rejects.toThrow(WsException);
   });
 });

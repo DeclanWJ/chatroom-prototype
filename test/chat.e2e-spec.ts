@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { Test, TestingModule } from '@nestjs/testing';
 import { INestApplication } from '@nestjs/common';
 import request from 'supertest';
@@ -24,15 +25,12 @@ describe('Chat (e2e)', () => {
     await app.close();
   });
 
-  it('starts with an empty room and accepts a message', async () => {
-    await request(app.getHttpServer())
-      .get('/chat/messages')
-      .expect(200)
-      .expect([]);
+  it('persists a message and treats retries idempotently', async () => {
+    const idempotencyKey = randomUUID();
 
     const created = await request(app.getHttpServer())
       .post('/chat/messages')
-      .send({ author: 'ada', text: 'hello room' })
+      .send({ author: 'ada', text: 'hello room', idempotencyKey })
       .expect(201);
 
     expect(created.body).toMatchObject({
@@ -40,11 +38,18 @@ describe('Chat (e2e)', () => {
       text: 'hello room',
     });
 
+    const retry = await request(app.getHttpServer())
+      .post('/chat/messages')
+      .send({ author: 'ada', text: 'hello room', idempotencyKey })
+      .expect(201);
+
+    expect(retry.body.id).toBe(created.body.id);
+
     const listed = await request(app.getHttpServer())
       .get('/chat/messages')
       .expect(200);
 
-    expect(listed.body).toEqual([created.body]);
+    expect(listed.body).toContainEqual(created.body);
   });
 
   it('rejects a message with no text', () => {
@@ -81,7 +86,11 @@ describe('Chat (e2e)', () => {
 
       await request(app.getHttpServer())
         .post('/chat/messages')
-        .send({ author: 'ada', text: 'from http' })
+        .send({
+          author: 'ada',
+          text: 'from http',
+          idempotencyKey: randomUUID(),
+        })
         .expect(201);
 
       await expect(received).resolves.toMatchObject({

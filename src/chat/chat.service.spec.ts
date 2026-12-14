@@ -1,14 +1,75 @@
 import { ChatService } from './chat.service.js';
 
 describe('ChatService', () => {
-  it('keeps posted messages in order', () => {
-    const chat = new ChatService();
+  function createChat() {
+    const stored: Array<Record<string, unknown>> = [];
+    let values: Record<string, unknown> = {};
+    const queryBuilder = {
+      insert: vi.fn(() => queryBuilder),
+      into: vi.fn(() => queryBuilder),
+      values: vi.fn((value: Record<string, unknown>) => {
+        values = value;
+        return queryBuilder;
+      }),
+      orIgnore: vi.fn(() => queryBuilder),
+      returning: vi.fn(() => queryBuilder),
+      execute: vi.fn(async () => {
+        const duplicate = stored.some(
+          (message) =>
+            message.roomId === values.roomId &&
+            message.clientMessageId === values.clientMessageId,
+        );
+        if (duplicate) {
+          return { raw: [] };
+        }
+        stored.push({
+          ...values,
+          id: 'stored-message-id',
+          createdAt: new Date('2026-01-01T00:00:00.000Z'),
+        });
+        return { raw: [stored[stored.length - 1]] };
+      }),
+    };
+    const repository = {
+      createQueryBuilder: vi.fn(() => queryBuilder),
+      findOneBy: vi.fn(
+        async (criteria: Record<string, unknown>) =>
+          (stored.find(
+            (message) =>
+              message.roomId === criteria.roomId &&
+              message.clientMessageId === criteria.clientMessageId,
+          ) as never) ?? null,
+      ),
+      find: vi.fn(async () => []),
+    };
+    return { chat: new ChatService(repository as never), queryBuilder };
+  }
 
-    const first = chat.post({ author: 'ada', text: 'hello' });
-    const second = chat.post({ author: 'grace', text: 'hi' });
+  it('returns the original persisted message when a create is retried', async () => {
+    const { chat, queryBuilder } = createChat();
+    const input = {
+      author: 'ada',
+      text: 'hello',
+      idempotencyKey: '019b76ca-7b35-7e7b-8c11-000000000001',
+    };
 
-    expect(chat.recent()).toEqual([first, second]);
-    expect(first.id).not.toBe(second.id);
-    expect(first.sentAt).toEqual(expect.any(String));
+    const first = await chat.post(input);
+    const retry = await chat.post(input);
+
+    expect(first.created).toBe(true);
+    expect(retry.created).toBe(false);
+    expect(retry.message).toEqual(first.message);
+    expect(queryBuilder.execute).toHaveBeenCalledTimes(2);
+  });
+
+  it('rejects reusing an idempotency key for different content', async () => {
+    const { chat } = createChat();
+    const idempotencyKey = '019b76ca-7b35-7e7b-8c11-000000000002';
+
+    await chat.post({ author: 'ada', text: 'hello', idempotencyKey });
+
+    await expect(
+      chat.post({ author: 'ada', text: 'changed', idempotencyKey }),
+    ).rejects.toThrow('already used for a different message');
   });
 });

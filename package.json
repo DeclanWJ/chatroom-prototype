@@ -14,6 +14,7 @@
     "start:dev": "nest start --watch",
     "start:debug": "nest start --debug --watch",
     "start:prod": "node dist/main",
+    "migration:run": "npm run build && typeorm migration:run -d dist/database/data-source.js",
     "mobile": "npm --prefix mobile start",
     "mobile:web": "npm --prefix mobile run web",
     "lint": "oxlint --type-aware src/ test/",
@@ -25,12 +26,17 @@
   },
   "dependencies": {
     "@nestjs/common": "^12.0.1",
+    "@nestjs/config": "^12.1.1",
     "@nestjs/core": "^12.0.1",
     "@nestjs/platform-express": "^12.0.1",
     "@nestjs/platform-socket.io": "^12.6.3",
+    "@nestjs/typeorm": "^12.0.3",
     "@nestjs/websockets": "^12.6.3",
+    "dotenv": "^18.0.10",
+    "pg": "^8.23.1",
     "reflect-metadata": "^0.2.2",
     "rxjs": "^7.8.1",
+    "typeorm": "^1.1.4",
     "zod": "^4.6.7"
   },
   "devDependencies": {

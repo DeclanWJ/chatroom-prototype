@@ -20,18 +20,22 @@ export class ChatGateway implements OnGatewayConnection {
 
   constructor(private readonly chat: ChatService) {}
 
-  handleConnection(client: Socket): void {
-    client.emit('history', this.chat.recent());
+  async handleConnection(client: Socket): Promise<void> {
+    client.emit('history', await this.chat.recent());
   }
 
   @SubscribeMessage('message')
-  handleMessage(@MessageBody() body: unknown): ChatMessage {
+  async handleMessage(@MessageBody() body: unknown): Promise<ChatMessage> {
     const parsed = createMessageSchema.safeParse(body);
     if (!parsed.success) {
-      throw new WsException('Message needs an author and text');
+      throw new WsException(
+        'Message needs an author, text, and UUID idempotency key',
+      );
     }
-    const message = this.chat.post(parsed.data);
-    this.broadcast(message);
+    const { message, created } = await this.chat.post(parsed.data);
+    if (created) {
+      this.broadcast(message);
+    }
     return message;
   }
 
