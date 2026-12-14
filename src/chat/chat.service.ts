@@ -5,10 +5,10 @@ import {
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
-import { DEFAULT_ROOM_ID } from './chat.constants.js';
 import { ChatMessageEntity } from '../database/entities/chat-message.entity.js';
 import type { AuthenticatedUser } from '../auth/auth.types.js';
 import type { ChatMessage, CreateMessage } from './chat.schema.js';
+import { RoomsService } from '../rooms/rooms.service.js';
 
 const HISTORY_LIMIT = 200;
 
@@ -17,11 +17,20 @@ export class ChatService {
   constructor(
     @InjectRepository(ChatMessageEntity)
     private readonly messages: Repository<ChatMessageEntity>,
+    private readonly rooms: RoomsService,
   ) {}
 
-  async recent(): Promise<ChatMessage[]> {
+  assertRoomMember(roomId: string, user: AuthenticatedUser): Promise<void> {
+    return this.rooms.assertMember(roomId, user.id);
+  }
+
+  async recent(
+    roomId: string,
+    user: AuthenticatedUser,
+  ): Promise<ChatMessage[]> {
+    await this.rooms.assertMember(roomId, user.id);
     const messages = await this.messages.find({
-      where: { roomId: DEFAULT_ROOM_ID },
+      where: { roomId },
       order: { createdAt: 'DESC', id: 'DESC' },
       take: HISTORY_LIMIT,
     });
@@ -29,15 +38,17 @@ export class ChatService {
   }
 
   async post(
+    roomId: string,
     input: CreateMessage,
     user: AuthenticatedUser,
   ): Promise<{ message: ChatMessage; created: boolean }> {
+    await this.rooms.assertMember(roomId, user.id);
     const result = await this.messages
       .createQueryBuilder()
       .insert()
       .into(ChatMessageEntity)
       .values({
-        roomId: DEFAULT_ROOM_ID,
+        roomId,
         senderUserId: user.id,
         clientMessageId: input.idempotencyKey,
         author: user.username,
@@ -47,7 +58,7 @@ export class ChatService {
       .returning('*')
       .execute();
     const stored = await this.messages.findOneBy({
-      roomId: DEFAULT_ROOM_ID,
+      roomId,
       clientMessageId: input.idempotencyKey,
     });
 
@@ -71,6 +82,7 @@ export class ChatService {
 
   private toMessage(message: ChatMessageEntity): ChatMessage {
     return {
+      roomId: message.roomId,
       id: message.id,
       author: message.author,
       text: message.text,

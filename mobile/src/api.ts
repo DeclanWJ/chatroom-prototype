@@ -2,9 +2,23 @@ import { Platform } from 'react-native';
 
 export type ChatMessage = {
   id: string;
+  roomId: string;
   author: string;
   text: string;
   sentAt: string;
+};
+
+export type RoomSummary = {
+  id: string;
+  slug: string;
+  name: string;
+  memberCount: number;
+  isMember: boolean;
+};
+
+export type RoomHistory = {
+  roomId: string;
+  messages: ChatMessage[];
 };
 
 export type AuthUser = {

@@ -1,6 +1,6 @@
 import { StatusBar } from 'expo-status-bar';
 import * as Crypto from 'expo-crypto';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   FlatList,
   KeyboardAvoidingView,
@@ -16,6 +16,8 @@ import {
   apiUrl,
   type AuthResponse,
   type ChatMessage,
+  type RoomHistory,
+  type RoomSummary,
   type StoredAuthSession,
 } from './src/api';
 import {
@@ -34,6 +36,14 @@ export default function App() {
   const [password, setPassword] = useState('');
   const [authBusy, setAuthBusy] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
+  const [rooms, setRooms] = useState<RoomSummary[]>([]);
+  const [roomsLoading, setRoomsLoading] = useState(true);
+  const [roomsError, setRoomsError] = useState<string | null>(null);
+  const [roomName, setRoomName] = useState('');
+  const [creatingRoom, setCreatingRoom] = useState(false);
+  const [joiningRoomId, setJoiningRoomId] = useState<string | null>(null);
+  const [selectedRoom, setSelectedRoom] = useState<RoomSummary | null>(null);
+  const [roomError, setRoomError] = useState<string | null>(null);
   const [draft, setDraft] = useState('');
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [apiStatus, setApiStatus] = useState<'checking' | 'up' | 'down'>(
@@ -41,6 +51,8 @@ export default function App() {
   );
   const [live, setLive] = useState(false);
   const [socket, setSocket] = useState<Socket | null>(null);
+  const [joinedRoomId, setJoinedRoomId] = useState<string | null>(null);
+  const activeRoomId = useRef<string | null>(null);
   const [pendingMessageKey, setPendingMessageKey] = useState<string | null>(
     null,
   );
@@ -110,14 +122,20 @@ export default function App() {
     if (!session) {
       setSocket(null);
       setLive(false);
+      setRooms([]);
+      setSelectedRoom(null);
       setMessages([]);
+      activeRoomId.current = null;
       return;
     }
 
     let cancelled = false;
     const headers = { Authorization: `Bearer ${session.accessToken}` };
 
-    fetch(`${apiUrl}/chat/messages`, { headers })
+    setApiStatus('checking');
+    setRoomsLoading(true);
+    setRoomsError(null);
+    fetch(`${apiUrl}/rooms`, { headers })
       .then(async (response) => {
         if (response.status === 401) {
           await signOut(false);
@@ -126,14 +144,17 @@ export default function App() {
         if (!response.ok) {
           throw new Error(`HTTP ${response.status}`);
         }
-        const body = (await response.json()) as ChatMessage[];
+        const body = (await response.json()) as RoomSummary[];
         if (!cancelled) {
-          setMessages(body);
+          setRooms(body);
+          setRoomsLoading(false);
           setApiStatus('up');
         }
       })
       .catch(() => {
         if (!cancelled) {
+          setRoomsLoading(false);
+          setRoomsError('Could not load rooms. Check the API connection.');
           setApiStatus('down');
         }
       });
@@ -142,15 +163,21 @@ export default function App() {
       transports: ['websocket'],
       auth: { token: session.accessToken },
     });
-    client.on('connect', () => setLive(true));
-    client.on('disconnect', () => setLive(false));
+    client.on('connect', () => {
+      setLive(true);
+      setApiStatus('up');
+    });
+    client.on('disconnect', () => {
+      setLive(false);
+      setJoinedRoomId(null);
+    });
     client.on('connect_error', () => setLive(false));
-    client.on('history', (history: ChatMessage[]) => setMessages(history));
     client.on('message', (message: ChatMessage) => {
+      if (message.roomId !== activeRoomId.current) {
+        return;
+      }
       setMessages((current) =>
-        current.some((item) => item.id === message.id)
-          ? current
-          : [...current, message],
+        mergeRoomMessages(current, [message], message.roomId),
       );
     });
     setSocket(client);
@@ -161,6 +188,77 @@ export default function App() {
       client.close();
     };
   }, [session]);
+
+  useEffect(() => {
+    if (!session || !selectedRoom) {
+      return;
+    }
+
+    let cancelled = false;
+    fetch(`${apiUrl}/rooms/${selectedRoom.id}/messages`, {
+      headers: { Authorization: `Bearer ${session.accessToken}` },
+    })
+      .then(async (response) => {
+        if (response.status === 401) {
+          await signOut(false);
+          return;
+        }
+        if (response.status === 403) {
+          setRoomError('Join this room before viewing its messages.');
+          activeRoomId.current = null;
+          setSelectedRoom(null);
+          return;
+        }
+        if (!response.ok) {
+          throw new Error(`HTTP ${response.status}`);
+        }
+        const history = (await response.json()) as ChatMessage[];
+        if (!cancelled) {
+          setMessages((current) =>
+            mergeRoomMessages(current, history, selectedRoom.id),
+          );
+          setApiStatus('up');
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setRoomError('Could not load this room. Please try again.');
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [session, selectedRoom]);
+
+  useEffect(() => {
+    if (!selectedRoom || !socket?.connected || !live) {
+      return;
+    }
+
+    const roomId = selectedRoom.id;
+    socket
+      .timeout(5000)
+      .emit(
+        'joinRoom',
+        { roomId },
+        (error: Error | null, history?: RoomHistory) => {
+          if (activeRoomId.current !== roomId) {
+            return;
+          }
+          if (error || !history || history.roomId !== roomId) {
+            setRoomError('Could not join this room over the live connection.');
+            setJoinedRoomId(null);
+            return;
+          }
+          setJoinedRoomId(roomId);
+          setMessages((current) =>
+            mergeRoomMessages(current, history.messages, roomId),
+          );
+          setRoomError(null);
+        },
+      );
+  }, [live, selectedRoom, socket]);
 
   async function submitAuth() {
     if (authBusy) {
@@ -226,9 +324,117 @@ export default function App() {
     }
   }
 
+  function openRoom(room: RoomSummary) {
+    activeRoomId.current = room.id;
+    setSelectedRoom(room);
+    setJoinedRoomId(null);
+    setMessages([]);
+    setDraft('');
+    setRoomError(null);
+    setSendError(null);
+  }
+
+  async function createRoom() {
+    if (!session || !roomName.trim() || creatingRoom) {
+      return;
+    }
+
+    setCreatingRoom(true);
+    setRoomsError(null);
+    try {
+      const response = await fetch(`${apiUrl}/rooms`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${session.accessToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ name: roomName }),
+      });
+      const result = (await response.json()) as
+        RoomSummary | { message?: string | string[] };
+      if (!response.ok || !('id' in result)) {
+        const message = getResponseError(result);
+        throw new Error(
+          message ?? `Could not create room (HTTP ${response.status})`,
+        );
+      }
+
+      setRooms((current) =>
+        [...current.filter((room) => room.id !== result.id), result].sort(
+          (left, right) => left.name.localeCompare(right.name),
+        ),
+      );
+      setRoomName('');
+      openRoom(result);
+    } catch (error) {
+      setRoomsError(
+        error instanceof Error ? error.message : 'Could not create room.',
+      );
+    } finally {
+      setCreatingRoom(false);
+    }
+  }
+
+  async function enterRoom(room: RoomSummary) {
+    if (!session || joiningRoomId) {
+      return;
+    }
+    if (room.isMember) {
+      openRoom(room);
+      return;
+    }
+
+    setJoiningRoomId(room.id);
+    setRoomsError(null);
+    try {
+      const response = await fetch(`${apiUrl}/rooms/${room.id}/join`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${session.accessToken}` },
+      });
+      const result = (await response.json()) as
+        RoomSummary | { message?: string | string[] };
+      if (!response.ok || !('id' in result)) {
+        const message = getResponseError(result);
+        throw new Error(
+          message ?? `Could not join room (HTTP ${response.status})`,
+        );
+      }
+
+      setRooms((current) =>
+        current.map((item) => (item.id === result.id ? result : item)),
+      );
+      openRoom(result);
+    } catch (error) {
+      setRoomsError(
+        error instanceof Error ? error.message : 'Could not join room.',
+      );
+    } finally {
+      setJoiningRoomId(null);
+    }
+  }
+
+  function returnToRooms() {
+    if (socket?.connected) {
+      socket.emit('leaveRoom');
+    }
+    activeRoomId.current = null;
+    setSelectedRoom(null);
+    setJoinedRoomId(null);
+    setMessages([]);
+    setDraft('');
+    setRoomError(null);
+    setSendError(null);
+  }
+
   function send() {
     const text = draft.trim();
-    if (!socket?.connected || !text || sending) {
+    if (
+      !socket?.connected ||
+      !selectedRoom ||
+      joinedRoomId !== selectedRoom.id ||
+      !text ||
+      sending
+    ) {
       return;
     }
     const idempotencyKey = pendingMessageKey ?? Crypto.randomUUID();
@@ -239,7 +445,7 @@ export default function App() {
       .timeout(5000)
       .emit(
         'message',
-        { text, idempotencyKey },
+        { roomId: selectedRoom.id, text, idempotencyKey },
         (error: Error | null, message?: ChatMessage) => {
           setSending(false);
           if (error || !message) {
@@ -342,6 +548,96 @@ export default function App() {
         ? 'API connected'
         : 'API unreachable';
 
+  if (!selectedRoom) {
+    return (
+      <KeyboardAvoidingView
+        style={styles.screen}
+        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+      >
+        <StatusBar style="dark" />
+        <View style={styles.header}>
+          <View>
+            <Text style={styles.title}>Rooms</Text>
+            <Text style={styles.status}>
+              Signed in as @{session.user.username}
+            </Text>
+          </View>
+          <Pressable onPress={() => void signOut()}>
+            <Text style={styles.authToggle}>Sign out</Text>
+          </Pressable>
+        </View>
+
+        <View style={styles.roomCreate}>
+          <TextInput
+            style={styles.draft}
+            value={roomName}
+            onChangeText={setRoomName}
+            placeholder="New room name"
+            maxLength={100}
+            returnKeyType="done"
+            onSubmitEditing={() => void createRoom()}
+            editable={!creatingRoom}
+          />
+          <Pressable
+            style={[
+              styles.send,
+              (!roomName.trim() || creatingRoom) && styles.sendDisabled,
+            ]}
+            onPress={() => void createRoom()}
+            disabled={!roomName.trim() || creatingRoom}
+          >
+            <Text style={styles.sendLabel}>
+              {creatingRoom ? 'Creating...' : 'Create'}
+            </Text>
+          </Pressable>
+        </View>
+        {roomsError ? <Text style={styles.authError}>{roomsError}</Text> : null}
+
+        <FlatList
+          style={styles.list}
+          contentContainerStyle={styles.roomListContent}
+          data={rooms}
+          keyExtractor={(item) => item.id}
+          ListEmptyComponent={
+            <Text style={styles.empty}>
+              {roomsLoading
+                ? 'Loading rooms...'
+                : 'No rooms yet. Create one to start chatting.'}
+            </Text>
+          }
+          renderItem={({ item }) => (
+            <View style={styles.roomCard}>
+              <View style={styles.roomDetails}>
+                <Text style={styles.roomTitle}>{item.name}</Text>
+                <Text style={styles.status}>
+                  {item.memberCount}{' '}
+                  {item.memberCount === 1 ? 'member' : 'members'}
+                </Text>
+              </View>
+              <Pressable
+                style={[
+                  styles.roomAction,
+                  joiningRoomId === item.id && styles.sendDisabled,
+                ]}
+                onPress={() => void enterRoom(item)}
+                disabled={joiningRoomId !== null}
+              >
+                <Text style={styles.roomActionLabel}>
+                  {joiningRoomId === item.id
+                    ? 'Joining...'
+                    : item.isMember
+                      ? 'Open'
+                      : 'Join'}
+                </Text>
+              </Pressable>
+            </View>
+          )}
+        />
+        <Text style={styles.url}>{apiUrl}</Text>
+      </KeyboardAvoidingView>
+    );
+  }
+
   return (
     <KeyboardAvoidingView
       style={styles.screen}
@@ -350,19 +646,22 @@ export default function App() {
       <StatusBar style="dark" />
       <View style={styles.header}>
         <View>
-          <Text style={styles.title}>Chatroom</Text>
+          <Pressable onPress={returnToRooms}>
+            <Text style={styles.authToggle}>All rooms</Text>
+          </Pressable>
+          <Text style={styles.title}>{selectedRoom.name}</Text>
           <Text style={styles.status}>
             {apiLabel}
-            {live ? ' · live' : ' · socket connecting'}
-          </Text>
-          <Text style={styles.status}>
-            Signed in as @{session.user.username}
+            {live && joinedRoomId === selectedRoom.id
+              ? ' · live'
+              : ' · connecting to room'}
           </Text>
         </View>
         <Pressable onPress={() => void signOut()}>
           <Text style={styles.authToggle}>Sign out</Text>
         </Pressable>
       </View>
+      {roomError ? <Text style={styles.authError}>{roomError}</Text> : null}
 
       <FlatList
         style={styles.list}
@@ -395,11 +694,19 @@ export default function App() {
         <Pressable
           style={[
             styles.send,
-            (!live || draft.trim().length === 0 || sending) &&
+            (!live ||
+              joinedRoomId !== selectedRoom.id ||
+              draft.trim().length === 0 ||
+              sending) &&
               styles.sendDisabled,
           ]}
           onPress={send}
-          disabled={!live || draft.trim().length === 0 || sending}
+          disabled={
+            !live ||
+            joinedRoomId !== selectedRoom.id ||
+            draft.trim().length === 0 ||
+            sending
+          }
         >
           <Text style={styles.sendLabel}>{sending ? 'Sending' : 'Send'}</Text>
         </Pressable>
@@ -455,6 +762,48 @@ const styles = StyleSheet.create({
   },
   authError: {
     color: '#a33b2f',
+  },
+  roomCreate: {
+    flexDirection: 'row',
+    gap: 8,
+    padding: 12,
+    borderBottomWidth: 1,
+    borderBottomColor: '#e2dcd0',
+    backgroundColor: '#fff',
+  },
+  roomListContent: {
+    padding: 16,
+    gap: 10,
+    flexGrow: 1,
+  },
+  roomCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 12,
+    backgroundColor: '#fff',
+    borderRadius: 12,
+    padding: 14,
+  },
+  roomDetails: {
+    flex: 1,
+  },
+  roomTitle: {
+    fontSize: 17,
+    fontWeight: '700',
+    color: '#1c1915',
+  },
+  roomAction: {
+    minWidth: 72,
+    alignItems: 'center',
+    backgroundColor: '#1c1915',
+    borderRadius: 10,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+  },
+  roomActionLabel: {
+    color: '#fff',
+    fontWeight: '700',
   },
   screen: {
     flex: 1,
@@ -545,3 +894,32 @@ const styles = StyleSheet.create({
     color: '#a33b2f',
   },
 });
+
+function getResponseError(
+  result: RoomSummary | { message?: string | string[] },
+): string | undefined {
+  if (!('message' in result)) {
+    return undefined;
+  }
+  return Array.isArray(result.message)
+    ? result.message.join(', ')
+    : result.message;
+}
+
+function mergeRoomMessages(
+  current: ChatMessage[],
+  incoming: ChatMessage[],
+  roomId: string,
+): ChatMessage[] {
+  const messages = new Map<string, ChatMessage>();
+  for (const message of [...current, ...incoming]) {
+    if (message.roomId === roomId) {
+      messages.set(message.id, message);
+    }
+  }
+  return [...messages.values()].sort(
+    (left, right) =>
+      left.sentAt.localeCompare(right.sentAt) ||
+      left.id.localeCompare(right.id),
+  );
+}

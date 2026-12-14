@@ -2,6 +2,7 @@ import { ChatService } from './chat.service.js';
 
 describe('ChatService', () => {
   const user = { id: 'user-id', username: 'ada' };
+  const roomId = 'room-id';
 
   function createChat() {
     const stored: Array<Record<string, unknown>> = [];
@@ -44,7 +45,11 @@ describe('ChatService', () => {
       ),
       find: vi.fn(async () => []),
     };
-    return { chat: new ChatService(repository as never), queryBuilder };
+    const rooms = { assertMember: vi.fn(async () => undefined) };
+    return {
+      chat: new ChatService(repository as never, rooms as never),
+      queryBuilder,
+    };
   }
 
   it('returns the original persisted message when a create is retried', async () => {
@@ -54,8 +59,8 @@ describe('ChatService', () => {
       idempotencyKey: '019b76ca-7b35-7e7b-8c11-000000000001',
     };
 
-    const first = await chat.post(input, user);
-    const retry = await chat.post(input, user);
+    const first = await chat.post(roomId, input, user);
+    const retry = await chat.post(roomId, input, user);
 
     expect(first.created).toBe(true);
     expect(retry.created).toBe(false);
@@ -67,10 +72,28 @@ describe('ChatService', () => {
     const { chat } = createChat();
     const idempotencyKey = '019b76ca-7b35-7e7b-8c11-000000000002';
 
-    await chat.post({ text: 'hello', idempotencyKey }, user);
+    await chat.post(roomId, { text: 'hello', idempotencyKey }, user);
 
     await expect(
-      chat.post({ text: 'changed', idempotencyKey }, user),
+      chat.post(roomId, { text: 'changed', idempotencyKey }, user),
+    ).rejects.toThrow('already used for a different message');
+  });
+
+  it('rejects reusing a room key from another account', async () => {
+    const { chat } = createChat();
+    const idempotencyKey = '019b76ca-7b35-7e7b-8c11-000000000006';
+
+    await chat.post(roomId, { text: 'hello', idempotencyKey }, user);
+
+    await expect(
+      chat.post(
+        roomId,
+        { text: 'hello', idempotencyKey },
+        {
+          id: 'another-user',
+          username: 'grace',
+        },
+      ),
     ).rejects.toThrow('already used for a different message');
   });
 });

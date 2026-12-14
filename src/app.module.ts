@@ -14,6 +14,7 @@ import {
 } from './database/entities/index.js';
 import { ChatModule } from './chat/chat.module.js';
 import { AuthModule } from './auth/auth.module.js';
+import { RoomsModule } from './rooms/rooms.module.js';
 
 @Module({
   imports: [
@@ -51,6 +52,7 @@ import { AuthModule } from './auth/auth.module.js';
       }),
     }),
     AuthModule,
+    RoomsModule,
     ChatModule,
   ],
   controllers: [AppController],

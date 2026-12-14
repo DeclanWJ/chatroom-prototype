@@ -5,9 +5,19 @@ export const createMessageSchema = z.object({
   idempotencyKey: z.uuid(),
 });
 
+export const socketMessageSchema = createMessageSchema.extend({
+  roomId: z.uuid(),
+});
+
+export const joinRoomSchema = z.object({
+  roomId: z.uuid(),
+});
+
 export type CreateMessage = z.infer<typeof createMessageSchema>;
+export type SocketMessage = z.infer<typeof socketMessageSchema>;
 
 export type ChatMessage = Pick<CreateMessage, 'text'> & {
+  roomId: string;
   author: string;
   id: string;
   sentAt: string;

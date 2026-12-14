@@ -1,4 +1,5 @@
 import {
+  ConnectedSocket,
   MessageBody,
   OnGatewayConnection,
   SubscribeMessage,
@@ -9,7 +10,11 @@ import {
 import { CurrentUser, WsAuthenticator } from '@nestjs/authentication';
 import type { Server, Socket } from 'socket.io';
 import type { AuthenticatedUser } from '../auth/auth.types.js';
-import { createMessageSchema, type ChatMessage } from './chat.schema.js';
+import {
+  joinRoomSchema,
+  socketMessageSchema,
+  type ChatMessage,
+} from './chat.schema.js';
 import { ChatService } from './chat.service.js';
 
 @WebSocketGateway({
@@ -34,27 +39,71 @@ export class ChatGateway implements OnGatewayConnection {
       return;
     }
     client.data.user = result.user;
-    client.emit('history', await this.chat.recent());
+  }
+
+  @SubscribeMessage('joinRoom')
+  async joinRoom(
+    @MessageBody() body: unknown,
+    @ConnectedSocket() client: Socket,
+    @CurrentUser() user: AuthenticatedUser,
+  ): Promise<{ roomId: string; messages: ChatMessage[] }> {
+    const parsed = joinRoomSchema.safeParse(body);
+    if (!parsed.success) {
+      throw new WsException('A valid room ID is required');
+    }
+
+    const { roomId } = parsed.data;
+    await this.chat.assertRoomMember(roomId, user);
+
+    const previousRoomId = client.data.roomId;
+    if (typeof previousRoomId === 'string' && previousRoomId !== roomId) {
+      await client.leave(this.channel(previousRoomId));
+    }
+    await client.join(this.channel(roomId));
+    client.data.roomId = roomId;
+
+    return { roomId, messages: await this.chat.recent(roomId, user) };
+  }
+
+  @SubscribeMessage('leaveRoom')
+  async leaveRoom(@ConnectedSocket() client: Socket): Promise<void> {
+    const roomId = client.data.roomId;
+    if (typeof roomId === 'string') {
+      await client.leave(this.channel(roomId));
+      delete client.data.roomId;
+    }
   }
 
   @SubscribeMessage('message')
   async handleMessage(
     @MessageBody() body: unknown,
+    @ConnectedSocket() client: Socket,
     @CurrentUser() user: AuthenticatedUser,
   ): Promise<ChatMessage> {
-    const parsed = createMessageSchema.safeParse(body);
+    const parsed = socketMessageSchema.safeParse(body);
     if (!parsed.success) {
-      throw new WsException('Message needs text and a UUID idempotency key');
+      throw new WsException(
+        'Message needs a room ID, text, and UUID idempotency key',
+      );
     }
-    const { message, created } = await this.chat.post(parsed.data, user);
+    if (client.data.roomId !== parsed.data.roomId) {
+      throw new WsException('Join the room before sending messages');
+    }
+
+    const { roomId, ...input } = parsed.data;
+    const { message, created } = await this.chat.post(roomId, input, user);
     if (created) {
-      this.broadcast(message);
+      this.broadcast(roomId, message);
     }
     return message;
   }
 
-  broadcast(message: ChatMessage): void {
-    this.server?.emit('message', message);
+  broadcast(roomId: string, message: ChatMessage): void {
+    this.server?.to(this.channel(roomId)).emit('message', message);
+  }
+
+  private channel(roomId: string): string {
+    return `room:${roomId}`;
   }
 
   private isAuthenticatedUser(user: unknown): user is AuthenticatedUser {
